@@ -6,7 +6,6 @@ GitHub main → multi-arch Docker build with attestations → push → verify on
 - **GitHub repo:** `bigsk1/jarvis-monitor` (branch `main`, https remote)
 - **Docker Hub repo:** `bigsk1/jarvis-monitor`
 - **Working dir:** this repo is a standalone git repo (no nested/parent repo).
-- Docker runs as non-root `monitor` user (added to `root` group for socket access). That is intended — do not "fix" it.
 
 ---
 
@@ -27,7 +26,7 @@ Rules:
 - If `git status` shows a real `.env`, `*.key`, token, or credential staged → STOP, unstage, fix `.gitignore`.
 - Ignore files that must exist:
   - `.gitignore` ignores `.env`, `.env.*` (keeps `!.env.example`), `__pycache__/`, venvs, IDE, logs, `/tmp/`.
-  - `.dockerignore` excludes `.git/`, `.env`, `.env.*`, `*.md`, `docker-compose.yml`, `Dockerfile`, caches — so no secrets/junk enter the image.
+  - `.dockerignore` allows only the Dockerfile, requirements and monitor script into the build context.
 
 ---
 
@@ -47,12 +46,12 @@ Published Docker tags are treated as immutable — **do not overwrite an existin
 2. Pick the next semver (e.g. `1.1.1` exists → new build is `1.1.2`).
 3. Update BOTH places so they match:
    - `Dockerfile`: `LABEL org.opencontainers.image.version="X.Y.Z"`
-   - `AGENTS.md`: the `-t bigsk1/jarvis-monitor:X.Y.Z` line and the "Update version tag (X.Y.Z)" note.
+   - `AGENTS.md`: the `-t bigsk1/jarvis-monitor:X.Y.Z` line.
 
 ```bash
-NEW=1.1.2   # <-- set this
+NEW=1.1.3   # Replace with the next unpublished version.
 sed -i "s|org.opencontainers.image.version=\"[0-9.]*\"|org.opencontainers.image.version=\"$NEW\"|" Dockerfile
-sed -i "s|bigsk1/jarvis-monitor:[0-9.]* |bigsk1/jarvis-monitor:$NEW |; s|Update version tag ([0-9.]*)|Update version tag ($NEW)|" AGENTS.md
+sed -i "s|bigsk1/jarvis-monitor:[0-9.]* |bigsk1/jarvis-monitor:$NEW |" AGENTS.md
 grep image.version Dockerfile
 ```
 
@@ -76,32 +75,28 @@ Notes:
 
 ## 4. Build multi-arch image WITH attestations, then push
 
-The default `docker` driver **cannot** do multi-arch or attestations. You must use a
-`docker-container` buildx builder and register QEMU for arm64. One-time setup per machine
-(safe to re-run; recreate the builder AFTER installing binfmt so it sees arm64):
+Use a `docker-container` Buildx builder. Docker Desktop usually provides ARM emulation.
+Create the builder once, then inspect it before publishing:
 
 ```bash
-# 1) register emulators (arm64) so cross-build works
-docker run --privileged --rm tonistiigi/binfmt --install arm64
-
-# 2) create/refresh a container-driver builder
-docker buildx rm jarvis-builder 2>/dev/null || true
-docker buildx create --name jarvis-builder --driver docker-container --bootstrap
-
-# 3) confirm both platforms are listed (must include linux/arm64)
-docker buildx inspect jarvis-builder | grep -i platform
+docker buildx create --name jarvis-monitor-release --driver docker-container --bootstrap
+docker buildx inspect jarvis-monitor-release --bootstrap
 ```
 
-Confirm you are logged in to Docker Hub as `bigsk1` (`~/.docker/config.json` has an
-`index.docker.io` auth). If not logged in / auth expired → STOP and ask the user to re-auth.
+Confirm `linux/amd64` and `linux/arm64` are listed. If ARM support is missing on an amd64
+Linux host, register it with `docker run --privileged --rm tonistiigi/binfmt --install arm64`
+and recreate the builder before continuing.
+
+Use the Docker Hub login for `bigsk1`. Docker Desktop may store credentials in its credential helper.
 
 Build + push (update `NEW` to the version from step 2):
 
 ```bash
-NEW=1.1.2
+NEW=1.1.3
 docker buildx build \
-  --builder jarvis-builder \
+  --builder jarvis-monitor-release \
   --platform linux/amd64,linux/arm64 \
+  --pull --no-cache \
   --sbom=true \
   --provenance=mode=max \
   -t bigsk1/jarvis-monitor:latest \
@@ -110,11 +105,15 @@ docker buildx build \
   .
 ```
 
-Why these flags (they drive the Docker Scout / supply-chain grading):
-- `--platform linux/amd64,linux/arm64` → multi-arch manifest list.
-- `--sbom=true` → Software Bill of Materials attestation.
-- `--provenance=mode=max` → full build provenance attestation.
-- `--push` → pushes the manifest list + attestation manifests directly to the registry.
+- `--platform linux/amd64,linux/arm64` builds both platforms.
+- `--pull --no-cache` refreshes the Python 3.13 base and reruns pip and dependency installation.
+- `--sbom=true` records the installed packages in a Software Bill of Materials.
+- `--provenance=mode=max` records the build inputs and steps.
+- `--push` publishes the image index and its attestations to Docker Hub.
+
+Requests and the Docker SDK use minimum versions and upper major-version bounds in `requirements.txt`.
+A clean rebuild resolves the latest compatible releases. Published version tags keep the exact image
+and its SBOM available for inspection or rollback.
 
 The build log should show `exporting attestation manifest ...` for each platform and
 `pushing manifest for ...:latest` and `...:$NEW`. Those "unknown/unknown" entries on Docker
@@ -127,12 +126,15 @@ Hub are the attestation manifests — that's expected and correct.
 Use the dockerhub MCP `getRepositoryTag` (namespace `bigsk1`, repo `jarvis-monitor`, tag `$NEW`)
 and confirm:
 - `linux/amd64` and `linux/arm64` images present.
-- Two `unknown/unknown` entries present (= SBOM + provenance attestations).
+- Each platform has an `unknown/unknown` attestation manifest containing both an SBOM and provenance.
 - `latest` and `$NEW` share the same top-level digest (they were pushed together).
 
 CLI alternative:
 ```bash
 docker buildx imagetools inspect bigsk1/jarvis-monitor:$NEW
+docker buildx imagetools inspect bigsk1/jarvis-monitor:$NEW --format '{{ json .SBOM }}'
+docker buildx imagetools inspect bigsk1/jarvis-monitor:$NEW --format '{{ json .Provenance }}'
+docker buildx imagetools inspect bigsk1/jarvis-monitor:latest
 ```
 
 ---
@@ -140,7 +142,7 @@ docker buildx imagetools inspect bigsk1/jarvis-monitor:$NEW
 ## 6. Cleanup
 
 ```bash
-docker buildx rm jarvis-builder    # optional: remove the temporary builder
+docker buildx rm jarvis-monitor-release    # optional: remove the dedicated builder
 ```
 
 ---
@@ -151,5 +153,5 @@ docker buildx rm jarvis-builder    # optional: remove the temporary builder
 - [ ] Version bumped in `Dockerfile` + `AGENTS.md` (not overwriting an existing tag)
 - [ ] Committed + pushed to `main`
 - [ ] buildx `docker-container` builder + arm64 QEMU ready
-- [ ] Built with `--platform linux/amd64,linux/arm64 --sbom=true --provenance=mode=max --push`
+- [ ] Built with `--platform linux/amd64,linux/arm64 --pull --no-cache --sbom=true --provenance=mode=max --push`
 - [ ] Tags `latest` + `X.Y.Z` verified on Docker Hub with both arches + attestations

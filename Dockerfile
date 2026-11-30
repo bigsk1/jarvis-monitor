@@ -1,4 +1,4 @@
-FROM python:3.13-slim
+FROM python:3.13-slim-trixie
 
 # OCI annotations for better metadata
 LABEL org.opencontainers.image.title="Jarvis Monitor"
@@ -9,7 +9,7 @@ LABEL org.opencontainers.image.url="https://github.com/bigsk1/jarvis-monitor"
 LABEL org.opencontainers.image.documentation="https://github.com/bigsk1/jarvis-monitor"
 LABEL org.opencontainers.image.source="https://github.com/bigsk1/jarvis-monitor"
 LABEL org.opencontainers.image.licenses="MIT"
-LABEL org.opencontainers.image.version="1.1.2"
+LABEL org.opencontainers.image.version="1.1.3"
 LABEL maintainer="bigsk1"
 
 # Security: Create non-root user with docker group access
@@ -22,9 +22,10 @@ WORKDIR /app
 # Copy requirements first for better layer caching
 COPY requirements.txt /app/
 
-# Install dependencies with pinned versions
-RUN pip install --no-cache-dir --upgrade pip && \
-    pip install --no-cache-dir -r requirements.txt
+# Refresh pip and install the latest compatible dependencies on a clean build
+RUN python -m pip install --no-cache-dir --upgrade pip && \
+    python -m pip install --no-cache-dir -r requirements.txt && \
+    python -m pip check
 
 # Copy monitoring script
 COPY monitor.py /app/
@@ -35,10 +36,10 @@ RUN chmod +x /app/monitor.py
 # Create temp directory for health file
 RUN mkdir -p /tmp
 
-# Health check - verify monitor process is responsive
+# Check that the monitor has written its startup marker
 HEALTHCHECK --interval=60s --timeout=10s --start-period=30s --retries=3 \
-  CMD python -c "import os; os.path.exists('/tmp/monitor_healthy')" || exit 1
-   
+  CMD ["test", "-f", "/tmp/monitor_healthy"]
+
 # Run monitor
 CMD ["python", "-u", "/app/monitor.py"]
 

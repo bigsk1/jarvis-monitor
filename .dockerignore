@@ -1,0 +1,5 @@
+# Only send files used by the Docker build.
+**
+!Dockerfile
+!requirements.txt
+!monitor.py
